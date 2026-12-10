@@ -1275,4 +1275,91 @@ class PureLogicUnitTest {
         assertEquals(1234L, AutoBackupHelper.autoBackupTimestampFromFileName("auto-1234.json"))
         assertEquals(1234L, AutoBackupHelper.autoBackupTimestampFromFileName("auto-1234-1.json"))
     }
+
+    // ---------------------------------------------------------------- Phase 1–3 Refactored Domain Tests
+
+    @Test
+    fun smartTipsEngine_excludesCompletedLoansAndCanonicalizesDebtorNames() {
+        val activeLoan1 = Loan(
+            id = 1L,
+            title = "وام مسکن",
+            monthlyAmount = 10_000_000L,
+            dueDay = 15,
+            totalMonths = 12,
+            paidMonths = 2,
+            isCurrentMonthPaid = true
+        )
+        val activeLoan2 = Loan(
+            id = 2L,
+            title = "وام خودرو",
+            monthlyAmount = 8_000_000L,
+            dueDay = 20,
+            totalMonths = 12,
+            paidMonths = 2,
+            isCurrentMonthPaid = true
+        )
+        val completedLoan = Loan(
+            id = 3L,
+            title = "وام تسویه‌شده",
+            monthlyAmount = 5_000_000L,
+            dueDay = 10,
+            totalMonths = 6,
+            paidMonths = 6,
+            isCurrentMonthPaid = true
+        )
+        val shares = listOf(
+            // Two spelling variants of the same person (Arabic ي vs Persian ی)
+            DebtorShare(id = 1L, loanId = 1L, personName = "علي", shareAmount = 3_000_000L, isPaidThisMonth = false),
+            DebtorShare(id = 2L, loanId = 2L, personName = "علی", shareAmount = 2_000_000L, isPaidThisMonth = false),
+            // Unpaid share on a COMPLETED loan — must NOT be included
+            DebtorShare(id = 3L, loanId = 3L, personName = "سارا", shareAmount = 4_000_000L, isPaidThisMonth = false)
+        )
+        val loans = listOf(activeLoan1, activeLoan2, completedLoan)
+        val tips = SmartTipsEngine.generateTips(
+            loans = loans,
+            shares = shares,
+            sharesByLoanId = shares.groupBy { it.loanId },
+            activeUserName = "کاربر اصلی",
+            curDate = ShamsiDate(1405, 4, 10),
+            usePersian = false,
+            compact = false,
+            forecast = null
+        )
+
+        val collectionTips = tips.filter { it.type == TipType.COLLECTION_REMINDER }
+        assertEquals(1, collectionTips.size)
+        val tip = collectionTips.first()
+        // Total for Ali across both active loans = 5,000,000 (not split into 2 tips, and Sara's 4M from completed loan excluded)
+        assertTrue(tip.description.contains("5,000,000") || tip.description.contains("5000000"))
+        assertFalse(tip.description.contains("سارا"))
+    }
+
+    @Test
+    fun financialCalculator_computesPrimaryUserMetricsAccurately() {
+        val loan1 = Loan(
+            id = 1L,
+            title = "وام ۱",
+            monthlyAmount = 10_000_000L,
+            dueDay = 5,
+            totalMonths = 10,
+            paidMonths = 2,
+            isCurrentMonthPaid = true
+        )
+        val shares = listOf(
+            DebtorShare(id = 1L, loanId = 1L, personName = "شریک", shareAmount = 3_000_000L, isPaidThisMonth = false)
+        )
+        val overview = FinancialCalculator.computeFinancialOverview(
+            loans = listOf(loan1),
+            shares = shares,
+            sharesByLoanId = shares.groupBy { it.loanId },
+            activeUserName = "کاربر اصلی"
+        )
+        assertEquals(10_000_000L, overview.totalMonthlyDue)
+        assertEquals(7_000_000L, overview.primaryUserMonthlyShare)
+        assertEquals(7_000_000L, overview.primaryUserPaidThisMonth)
+        assertEquals(0L, overview.primaryUserUnpaidRemainingThisMonth)
+        assertEquals(3_000_000L, overview.othersMonthlyReceivables)
+        assertEquals(3_000_000L, overview.othersRemainingUnpaid)
+        assertEquals(1, overview.activeLoansCount)
+    }
 }

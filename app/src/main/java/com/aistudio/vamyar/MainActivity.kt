@@ -26,8 +26,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance // فیکس bug.md/UI-05
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -40,28 +41,26 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.aistudio.vamyar.model.UserProfile
 import com.aistudio.vamyar.ui.MainViewModel
-import com.aistudio.vamyar.util.FontScaleLock
+import com.aistudio.vamyar.ui.TipType
 import com.aistudio.vamyar.ui.dialogs.AddEditUserDialog
 import com.aistudio.vamyar.ui.dialogs.AppGuideDialog
-import com.aistudio.vamyar.ui.screens.*
+import com.aistudio.vamyar.ui.dialogs.UserSwitcherModalDialog
+import com.aistudio.vamyar.ui.screens.HomeScreen
+import com.aistudio.vamyar.ui.screens.ReceivablesScreen
+import com.aistudio.vamyar.ui.screens.SettingsScreen
 import com.aistudio.vamyar.ui.theme.MyApplicationTheme
+import com.aistudio.vamyar.util.FontScaleLock
 
-// 3 Main Tabs as explicitly requested by user (Timeline & Analytics removed)
 enum class AppTab(
     val titleFa: String,
-    val selectedIcon: androidx.compose.ui.graphics.vector.ImageVector,
-    val unselectedIcon: androidx.compose.ui.graphics.vector.ImageVector
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
 ) {
     HOME("اقساط", Icons.Filled.AccountBalance, Icons.Outlined.AccountBalance),
     RECEIVABLES("مطالبات", Icons.Filled.People, Icons.Outlined.People),
     SETTINGS("تنظیمات", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
-
-// فیکس bug.md/UI-05: متن/آیکون روی سواچ‌های روشن کاربر (طلایی/نارنجی) باید تیره باشد
-private fun onColorOf(bg: Color): Color =
-    if (bg.luminance() > 0.5f) Color(0xFF1F2937) else Color.White
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,8 +75,6 @@ class MainActivity : ComponentActivity() {
                 themeMode = themeMode,
                 preset = themePreset
             ) {
-                // Persian Right-To-Left layout
-                // فیکس bug.md/NB-60: قفل مقیاس فونت — فونت خیلی بزرگ/کوچکِ سیستم به چیدمان تحمیل نمی‌شود
                 val density = LocalDensity.current
                 CompositionLocalProvider(
                     LocalLayoutDirection provides LayoutDirection.Rtl,
@@ -97,8 +94,8 @@ fun VamyarMainApp(viewModel: MainViewModel) {
     var selectedTab by remember { mutableStateOf(AppTab.HOME) }
     var showUserPickerModal by remember { mutableStateOf(false) }
     var showAddUserFromSwitcher by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
-    // Request Notification permission on Android 13+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -115,29 +112,18 @@ fun VamyarMainApp(viewModel: MainViewModel) {
         }
     }
 
-    // BackHandler: return to HOME if on another tab
+    LaunchedEffect(viewModel) {
+        viewModel.errorMessages.collect { msg ->
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
+
     BackHandler(enabled = selectedTab != AppTab.HOME) {
         selectedTab = AppTab.HOME
     }
 
-    val loans by viewModel.allLoans.collectAsStateWithLifecycle()
-    val allShares by viewModel.allShares.collectAsStateWithLifecycle()
-    val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
-    // فیکس bug.md/F1+NB-31: رکوردهای واقعی اقساط + دیالوگ عقب‌ماندگی
-    val allInstallments by viewModel.allInstallments.collectAsStateWithLifecycle()
-    val arrearsPrompt by viewModel.arrearsPrompt.collectAsStateWithLifecycle()
+    // Only collect minimal shell-level state at the root to avoid whole-app recompositions
     val primaryUser by viewModel.primaryUser.collectAsStateWithLifecycle()
-    val overview by viewModel.financialOverview.collectAsStateWithLifecycle()
-    val personSummaries by viewModel.personSummaries.collectAsStateWithLifecycle()
-    val currentThemeMode by viewModel.themeMode.collectAsStateWithLifecycle()
-    val currentThemePreset by viewModel.themePreset.collectAsStateWithLifecycle()
-    val usePersianDigits by viewModel.usePersianDigits.collectAsStateWithLifecycle()
-    val compactThousands by viewModel.compactThousands.collectAsStateWithLifecycle()
-    val loanViewMode by viewModel.loanViewMode.collectAsStateWithLifecycle()
-    val smartTips by viewModel.smartFinancialTips.collectAsStateWithLifecycle()
-    // فیکس bug.md/F7: پیش‌بینی نقدینگی ۳/۶ ماه آینده برای دیالوگ دستیار هوشمند
-    val liquidityForecast by viewModel.liquidityForecast.collectAsStateWithLifecycle()
-    val currentShamsiDate by viewModel.currentShamsiDate.collectAsStateWithLifecycle()
     val hasSeenAppGuide by viewModel.hasSeenAppGuide.collectAsStateWithLifecycle()
 
     val activeUserName = primaryUser?.name ?: "من"
@@ -145,15 +131,14 @@ fun VamyarMainApp(viewModel: MainViewModel) {
 
     if (!hasSeenAppGuide) {
         AppGuideDialog(
-            onDismiss = {
-                viewModel.dismissAppGuide()
-            }
+            onDismiss = { viewModel.dismissAppGuide() }
         )
     }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -166,7 +151,7 @@ fun VamyarMainApp(viewModel: MainViewModel) {
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
-                                    androidx.compose.ui.graphics.Brush.linearGradient(
+                                    Brush.linearGradient(
                                         listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary)
                                     )
                                 ),
@@ -196,14 +181,13 @@ fun VamyarMainApp(viewModel: MainViewModel) {
                     }
                 },
                 actions = {
-                    // Quick User Switcher Pill
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                         modifier = Modifier
                             .padding(end = 8.dp)
-                            .minimumInteractiveComponentSize() // فیکس bug.md/UI-06
+                            .minimumInteractiveComponentSize()
                             .clickable { showUserPickerModal = true }
                             .testTag("user_switcher_pill")
                     ) {
@@ -239,12 +223,9 @@ fun VamyarMainApp(viewModel: MainViewModel) {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
-                // فیکس bug.md/UI-16: windowInsetsPadding اضافه حذف شد — NavigationBar
-                // خودش inset سیستمی را اعمال می‌کند و این پدینگ، نوار خالی دوبل می‌ساخت.
-                modifier = Modifier
-                    .testTag("bottom_nav_bar")
+                modifier = Modifier.testTag("bottom_nav_bar")
             ) {
-                AppTab.values().forEach { tab ->
+                AppTab.entries.forEach { tab ->
                     val isSelected = selectedTab == tab
                     NavigationBarItem(
                         selected = isSelected,
@@ -293,329 +274,116 @@ fun VamyarMainApp(viewModel: MainViewModel) {
                 label = "tabTransition"
             ) { targetTab ->
                 when (targetTab) {
-                    AppTab.HOME -> HomeScreen(
-                        loans = loans,
-                        allShares = allShares,
-                        allUsers = allUsers,
-                        allInstallments = allInstallments,
-                        currentShamsiDate = currentShamsiDate,
-                        overview = overview,
-                        smartTips = smartTips,
-                        liquidityForecast = liquidityForecast,
-                        viewMode = loanViewMode,
-                        onViewModeChange = { viewModel.setLoanViewMode(it) },
-                        usePersianDigits = usePersianDigits,
-                        compactThousands = compactThousands,
-                        onTogglePaidThisMonth = { viewModel.toggleLoanCurrentMonthPaid(it) },
-                        onIncrementPaid = { viewModel.incrementPaidInstallment(it) },
-                        onDecrementPaid = { viewModel.decrementPaidInstallment(it) },
-                        onToggleInstallmentMonth = { loan, year, month ->
-                            viewModel.toggleInstallmentMonth(loan, year, month)
-                        },
-                        arrearsPrompt = arrearsPrompt,
-                        onPayOnlyCurrentMonth = { viewModel.payOnlyCurrentMonth(it) },
-                        onPayAllArrears = { viewModel.payAllArrearsAndCurrent(it) },
-                        onDismissArrearsPrompt = { viewModel.dismissArrearsPrompt() },
-                        onSaveLoan = { loan, shares, paidYearMonths -> viewModel.saveLoan(loan, shares, paidYearMonths) },
-                        onDeleteLoan = { viewModel.deleteLoan(it) },
-                        onAddNewUser = { viewModel.saveUser(it) },
-                        onTipAction = { tip ->
-                            if (tip.type == com.aistudio.vamyar.ui.TipType.COLLECTION_REMINDER) {
-                                selectedTab = AppTab.RECEIVABLES
+                    AppTab.HOME -> {
+                        val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
+                        HomeScreen(
+                            loans = homeState.loans,
+                            allShares = homeState.allShares,
+                            sharesByLoanId = homeState.sharesByLoanId,
+                            allUsers = homeState.allUsers,
+                            allInstallments = homeState.allInstallments,
+                            installmentsByLoanId = homeState.installmentsByLoanId,
+                            currentShamsiDate = homeState.currentShamsiDate,
+                            overview = homeState.overview,
+                            smartTips = homeState.smartTips,
+                            liquidityForecast = homeState.liquidityForecast,
+                            viewMode = homeState.viewMode,
+                            onViewModeChange = viewModel::setLoanViewMode,
+                            usePersianDigits = homeState.usePersianDigits,
+                            compactThousands = homeState.compactThousands,
+                            onTogglePaidThisMonth = viewModel::toggleLoanCurrentMonthPaid,
+                            onIncrementPaid = viewModel::incrementPaidInstallment,
+                            onDecrementPaid = viewModel::decrementPaidInstallment,
+                            onToggleInstallmentMonth = viewModel::toggleInstallmentMonth,
+                            arrearsPrompt = homeState.arrearsPrompt,
+                            onPayOnlyCurrentMonth = viewModel::payOnlyCurrentMonth,
+                            onPayAllArrears = viewModel::payAllArrearsAndCurrent,
+                            onDismissArrearsPrompt = viewModel::dismissArrearsPrompt,
+                            onSaveLoan = viewModel::saveLoan,
+                            onDeleteLoan = viewModel::deleteLoan,
+                            onAddNewUser = viewModel::saveUser,
+                            onTipAction = { tip ->
+                                if (tip.type == TipType.COLLECTION_REMINDER) {
+                                    selectedTab = AppTab.RECEIVABLES
+                                }
                             }
-                        }
-                    )
-
-                    AppTab.RECEIVABLES -> ReceivablesScreen(
-                        personSummaries = personSummaries,
-                        activeUserName = activeUserName,
-                        currentShamsiDate = currentShamsiDate,
-                        usePersianDigits = usePersianDigits,
-                        compactThousands = compactThousands,
-                        onToggleSharePaid = { id, isPaid -> viewModel.toggleDebtorPaid(id, isPaid) }
-                    )
-
-                    AppTab.SETTINGS -> SettingsScreen(
-                        currentThemeMode = currentThemeMode,
-                        currentThemePreset = currentThemePreset,
-                        usePersianDigits = usePersianDigits,
-                        compactThousands = compactThousands,
-                        currentShamsiDate = currentShamsiDate,
-                        users = allUsers,
-                        onThemeModeChange = { viewModel.setThemeMode(it) },
-                        onThemePresetChange = { viewModel.setThemePreset(it) },
-                        onDigitsChange = { viewModel.setUsePersianDigits(it) },
-                        onCompactThousandsChange = { viewModel.setCompactThousands(it) },
-                        onSetPrimaryUser = { viewModel.setPrimaryUser(it) },
-                        onSaveUser = { viewModel.saveUser(it) },
-                        onCheckDeleteUser = { id -> viewModel.checkCanDeleteUser(id) },
-                        onConfirmDeleteUser = { id -> viewModel.deleteUser(id) },
-                        onSyncDateWithSystem = { viewModel.syncDateWithSystem() },
-                        onSetCustomDate = { viewModel.setCustomShamsiDate(it) },
-                        // فیکس bug.md/NB-66: onClearAllLoans حذف شد — تنها مسیر «بازنشانی کامل»
-                        // فیکس bug.md/NB-41: «بازنشانی کامل برنامه» — همهٔ داده‌ها
-                        // شامل کاربران پاک و کاربر مبنا پیش‌فرض ساخته می‌شود.
-                        onFullReset = { viewModel.fullResetAllDataAndRecreateBaseUser() },
-                        onTestNotification = { viewModel.sendTestNotification(context) },
-                        // فیکس bug.md/NB-24: ساعت اعلان روزانه از تنظیمات تغییر
-                        // می‌کند و پس از ثبت، آلارم با ساعت جدید از نو زمان‌بندی می‌شود.
-                        reminderHour = viewModel.reminderHour,
-                        reminderMinute = viewModel.reminderMinute,
-                        onReminderTimeChange = { h, m -> viewModel.setReminderTime(h, m) },
-                        onExportBackup = { viewModel.exportBackupJson() },
-                        // فیکس bug.md/NB-34+NB-29: انتخاب فایل اول پیش‌نمایش می‌سازد؛
-                        // ایمپورت با حالت انتخابی کاربر در دیالوگ تأیید اجرا می‌شود.
-                        onPreviewImport = { json -> viewModel.prepareImportPreview(json) },
-                        onImportBackup = { json, mode -> viewModel.importBackupJson(json, mode) }
-                    )
-                }
-            }
-        }
-    }
-
-    if (showUserPickerModal) {
-        UserSwitcherModalDialog(
-            users = allUsers,
-            currentPrimaryUser = primaryUser,
-            onSelectUser = { userId ->
-                viewModel.setPrimaryUser(userId)
-                showUserPickerModal = false
-            },
-            onAddNewUser = {
-                showUserPickerModal = false
-                showAddUserFromSwitcher = true
-            },
-            onDismiss = { showUserPickerModal = false }
-        )
-    }
-
-    if (showAddUserFromSwitcher) {
-        AddEditUserDialog(
-            userToEdit = null,
-            existingUsers = allUsers,
-            onDismiss = { showAddUserFromSwitcher = false },
-            onSave = { newUser ->
-                // فیکس bug.md/NB-49: کاربر جدید با isPrimary = true ذخیره می‌شود تا اتمیک در
-                // تراکنش دیتابیس به عنوان مبنا ثبت شود؛ فراخوانی قبلی setPrimaryUser(newUser.id)
-                // با شناسه 0 پرچم‌های مبنا را پاک می‌کرد.
-                viewModel.saveUser(newUser.copy(isPrimary = true))
-                showAddUserFromSwitcher = false
-            }
-        )
-    }
-}
-
-@Composable
-fun UserSwitcherModalDialog(
-    users: List<UserProfile>,
-    currentPrimaryUser: UserProfile?,
-    onSelectUser: (Long) -> Unit,
-    onAddNewUser: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-            modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .padding(vertical = 16.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AccountCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "انتخاب و سوییچ کاربر مبنا",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "محاسبات سهم شخصی و مطالبات بر پایه این کاربر است",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp
-                            )
-                        }
+                        )
                     }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "بستن",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+
+                    AppTab.RECEIVABLES -> {
+                        val recState by viewModel.receivablesUiState.collectAsStateWithLifecycle()
+                        ReceivablesScreen(
+                            personSummaries = recState.personSummaries,
+                            activeUserName = recState.activeUserName,
+                            currentShamsiDate = recState.currentShamsiDate,
+                            usePersianDigits = recState.usePersianDigits,
+                            compactThousands = recState.compactThousands,
+                            onToggleSharePaid = viewModel::toggleDebtorPaid
+                        )
+                    }
+
+                    AppTab.SETTINGS -> {
+                        val settingsState by viewModel.settingsUiState.collectAsStateWithLifecycle()
+                        SettingsScreen(
+                            currentThemeMode = settingsState.themeMode,
+                            currentThemePreset = settingsState.themePreset,
+                            usePersianDigits = settingsState.usePersianDigits,
+                            compactThousands = settingsState.compactThousands,
+                            currentShamsiDate = settingsState.currentShamsiDate,
+                            users = settingsState.users,
+                            onThemeModeChange = viewModel::setThemeMode,
+                            onThemePresetChange = viewModel::setThemePreset,
+                            onDigitsChange = viewModel::setUsePersianDigits,
+                            onCompactThousandsChange = viewModel::setCompactThousands,
+                            onSetPrimaryUser = viewModel::setPrimaryUser,
+                            onSaveUser = viewModel::saveUser,
+                            onCheckDeleteUser = viewModel::checkCanDeleteUser,
+                            onConfirmDeleteUser = viewModel::deleteUser,
+                            onSyncDateWithSystem = viewModel::syncDateWithSystem,
+                            onSetCustomDate = viewModel::setCustomShamsiDate,
+                            onFullReset = viewModel::fullResetAllDataAndRecreateBaseUser,
+                            onTestNotification = { viewModel.sendTestNotification(context) },
+                            reminderHour = settingsState.reminderHour,
+                            reminderMinute = settingsState.reminderMinute,
+                            onReminderTimeChange = viewModel::setReminderTime,
+                            onExportBackup = viewModel::exportBackupJson,
+                            onPreviewImport = viewModel::prepareImportPreview,
+                            onImportBackup = viewModel::importBackupJson
                         )
                     }
                 }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                // User list
-                androidx.compose.foundation.lazy.LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(users.size) { index ->
-                        val user = users[index]
-                        val isSelected = user.id == currentPrimaryUser?.id
-                        val avatarColor = Color(user.avatarColorHex)
-
-                        Surface(
-                            onClick = { onSelectUser(user.id) },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            border = BorderStroke(
-                                width = if (isSelected) 1.8.dp else 1.dp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    // Avatar
-                                    Box(
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(CircleShape)
-                                            .background(avatarColor),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = user.name.take(1),
-                                            color = onColorOf(avatarColor), // فیکس bug.md/UI-05
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 17.sp
-                                        )
-                                    }
-
-                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text(
-                                            text = user.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            if (user.isPrimary) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                                                ) {
-                                                    Text(
-                                                        text = "حساب اصلی",
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                            val noteText = if (user.notes.isNotBlank()) user.notes else "شریک مالی"
-                                            Text(
-                                                text = noteText,
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (isSelected) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "انتخاب‌شده",
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Add User Button
-                OutlinedButton(
-                    onClick = onAddNewUser,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PersonAdd,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "+ افزودن کاربر یا ذی‌نفع جدید",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
             }
         }
     }
+
+    if (showUserPickerModal || showAddUserFromSwitcher) {
+        val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
+        if (showUserPickerModal) {
+            UserSwitcherModalDialog(
+                users = allUsers,
+                currentPrimaryUser = primaryUser,
+                onSelectUser = { userId ->
+                    viewModel.setPrimaryUser(userId)
+                    showUserPickerModal = false
+                },
+                onAddNewUser = {
+                    showUserPickerModal = false
+                    showAddUserFromSwitcher = true
+                },
+                onDismiss = { showUserPickerModal = false }
+            )
+        }
+
+        if (showAddUserFromSwitcher) {
+            AddEditUserDialog(
+                userToEdit = null,
+                existingUsers = allUsers,
+                onDismiss = { showAddUserFromSwitcher = false },
+                onSave = { newUser ->
+                    viewModel.saveUser(newUser.copy(isPrimary = true))
+                    showAddUserFromSwitcher = false
+                }
+            )
+        }
+    }
 }
-
-

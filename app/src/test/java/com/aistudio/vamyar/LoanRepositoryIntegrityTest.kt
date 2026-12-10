@@ -915,4 +915,90 @@ class LoanRepositoryIntegrityTest {
         assertEquals(primaryId, primaryAfter!!.id)
     }
 
+
+    // ---------------------------------------------------------------- Phase 1–3 Data Integrity Tests
+
+    @Test
+    fun deleteLoan_removesOrphanPaymentRecords() = runBlocking {
+        val loanId = repository.saveLoanWithShares(
+            loan = Loan(
+                title = "وام تست حذف",
+                monthlyAmount = 4_000_000L,
+                dueDay = 10,
+                totalMonths = 12,
+                paidMonths = 0,
+                startYear = 1405,
+                startMonth = 1
+            ),
+            shares = emptyList()
+        )
+        db.paymentRecordDao().insertRecord(
+            com.aistudio.vamyar.model.PaymentRecord(
+                loanId = loanId,
+                loanTitle = "وام تست حذف",
+                installmentNumber = 1,
+                amountPaid = 4_000_000L,
+                paymentDateShamsi = "1405/01/10"
+            )
+        )
+        assertEquals(1, db.paymentRecordDao().getAllRecordsOnce().size)
+
+        repository.deleteLoan(loanId)
+
+        assertTrue(db.paymentRecordDao().getAllRecordsOnce().isEmpty())
+        assertNull(db.loanDao().getLoanById(loanId))
+    }
+
+    @Test
+    fun syncAllLoansForDate_updatesIsCurrentMonthPaidOnDateChange() = runBlocking {
+        val loanId = repository.saveLoanWithShares(
+            loan = Loan(
+                title = "وام تست همگام‌سازی تاریخ",
+                monthlyAmount = 5_000_000L,
+                dueDay = 15,
+                totalMonths = 12,
+                paidMonths = 0,
+                startYear = 1405,
+                startMonth = 1
+            ),
+            shares = emptyList()
+        )
+        val month1 = ShamsiDate(1405, 1, 10)
+        val month2 = ShamsiDate(1405, 2, 10)
+
+        // Pay installment for month 1
+        repository.toggleInstallmentMonth(currentLoan(loanId), 1405, 1, month1)
+        assertTrue(currentLoan(loanId).isCurrentMonthPaid)
+
+        // Advance date to month 2 -> isCurrentMonthPaid must become false
+        repository.syncAllLoansForDate(month2)
+        assertFalse(currentLoan(loanId).isCurrentMonthPaid)
+
+        // Move date back to month 1 -> isCurrentMonthPaid must become true again
+        repository.syncAllLoansForDate(month1)
+        assertTrue(currentLoan(loanId).isCurrentMonthPaid)
+    }
+
+    @Test
+    fun getDatabaseSnapshot_returnsConsistentCounts() = runBlocking {
+        db.userProfileDao().insertUser(UserProfile(name = "کاربر اصلی", isPrimary = true))
+        val loanId = repository.saveLoanWithShares(
+            loan = Loan(
+                title = "وام اسنپ‌شات",
+                monthlyAmount = 6_000_000L,
+                dueDay = 12,
+                totalMonths = 10,
+                paidMonths = 1,
+                startYear = 1405,
+                startMonth = 1
+            ),
+            shares = listOf(DebtorShare(loanId = 0L, personName = "شریک", shareAmount = 2_000_000L))
+        )
+        assertTrue(loanId > 0L)
+
+        val snapshot = repository.getDatabaseSnapshot()
+        assertEquals(1, snapshot.users.size)
+        assertEquals(1, snapshot.loans.size)
+        assertEquals(1, snapshot.shares.size)
+    }
 }

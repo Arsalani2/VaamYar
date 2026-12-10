@@ -32,7 +32,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 
 data class LoanIconItem(
     val id: String,
@@ -42,16 +41,8 @@ data class LoanIconItem(
 
 object LoanIconHelper {
 
-    // فیکس bug.md/SB-01: سقف ابعاد آیکون سفارشی — فایل بکاپ دست‌ساز می‌تواند بیت‌مپی
-    // عظیم (مثلاً ۲۰۰۰۰×۲۰۰۰۰) داخل base64 بدهد که هنگام decode حافظه را می‌بلعد؛
-    // ایمپورت قبل از نوشتن، ابعاد را فقط با inJustDecodeBounds چک می‌کند.
     const val MAX_ICON_DIMENSION_PX = 1024
 
-    /**
-     * فیکس bug.md/SB-01: اگر بیت‌مپ از [MAX_ICON_DIMENSION_PX] بزرگ‌تر باشد true
-     * برمی‌گرداند. فقط هدر تصویر خوانده می‌شود (بدون تخصیص پیکسل‌ها)؛ در خطا false
-     * (پارسر خودش بعداً رد می‌کند).
-     */
     fun exceedsMaxIconDimensions(bytes: ByteArray): Boolean {
         return try {
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -83,18 +74,22 @@ object LoanIconHelper {
         LoanIconItem("handshake", "شراکت دوستانه", Icons.Default.Handshake)
     )
 
+    private val PRESET_ICONS_BY_ID: Map<String, ImageVector> =
+        PRESET_ICONS.associate { it.id to it.icon }
+
     fun getIconVector(id: String): ImageVector {
-        return PRESET_ICONS.find { it.id == id }?.icon ?: Icons.Default.AccountBalance
+        return PRESET_ICONS_BY_ID[id] ?: Icons.Default.AccountBalance
     }
 
-    /**
-     * Copies a user-selected image Uri into the app's internal private storage directory
-     * and returns the absolute local file path for reliable offline persistence.
-     */
-    private val iconCache = androidx.collection.LruCache<String, Bitmap>(30)
+    // Memory-bounded LRU cache (4 MB cap in KB) instead of raw item count
+    private val iconCache = object : androidx.collection.LruCache<String, Bitmap>(4 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
 
     fun loadSampledBitmap(path: String, reqWidth: Int = 120, reqHeight: Int = 120): Bitmap? {
-        iconCache.get(path)?.let { return it }
+        iconCache.get(path)?.takeIf { !it.isRecycled }?.let { return it }
         return try {
             val file = File(path)
             if (!file.exists()) return null
@@ -114,19 +109,14 @@ object LoanIconHelper {
         }
     }
 
-    /**
-     * فیکس bug.md/NB-7 و P3-6: دکود دومرحله‌ای با inSampleSize برای جلوگیری از OOM
-     */
     fun saveCustomIconImage(context: Context, imageUri: Uri): String? {
         return try {
             val iconsDir = File(context.filesDir, "loan_icons")
             if (!iconsDir.exists()) {
                 iconsDir.mkdirs()
             }
-            // فیکس bug.md/NB-38: نام‌گذاری برخوردناپذیر (timestamp به‌تنهایی کافی نیست)
             val destFile = uniqueIconFile(iconsDir)
 
-            // مرحله اول: فقط استخراج ابعاد تصویر
             val boundsOptions = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
             }
@@ -138,14 +128,12 @@ object LoanIconHelper {
             val origHeight = boundsOptions.outHeight
             if (origWidth <= 0 || origHeight <= 0) return null
 
-            // محاسبه ضریب کاهش ابعاد (inSampleSize)
             var inSampleSize = 1
             val maxDim = maxOf(origWidth, origHeight)
             while (maxDim / (inSampleSize * 2) >= 300) {
                 inSampleSize *= 2
             }
 
-            // مرحله دوم: دکود با سایز متناسب برای جلوگیری از مصرف حافظه بالا
             val decodeOptions = BitmapFactory.Options().apply {
                 this.inSampleSize = inSampleSize
             }
@@ -156,11 +144,27 @@ object LoanIconHelper {
             val scaled = if (sampledBitmap.width > 300 || sampledBitmap.height > 300) {
                 val max = maxOf(sampledBitmap.width, sampledBitmap.height)
                 val scale = 300f / max
-                Bitmap.createScaledBitmap(sampledBitmap, (sampledBitmap.width * scale).toInt(), (sampledBitmap.height * scale).toInt(), true)
-            } else sampledBitmap
+                Bitmap.createScaledBitmap(
+                    sampledBitmap,
+                    (sampledBitmap.width * scale).toInt().coerceAtLeast(1),
+                    (sampledBitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                sampledBitmap
+            }
 
-            FileOutputStream(destFile).use { out ->
-                scaled.compress(Bitmap.CompressFormat.PNG, 90, out)
+            try {
+                FileOutputStream(destFile).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.PNG, 90, out)
+                }
+            } finally {
+                if (scaled !== sampledBitmap && !sampledBitmap.isRecycled) {
+                    sampledBitmap.recycle()
+                }
+                if (!scaled.isRecycled) {
+                    scaled.recycle()
+                }
             }
             destFile.absolutePath
         } catch (e: Exception) {
@@ -169,20 +173,12 @@ object LoanIconHelper {
         }
     }
 
-    /**
-     * فیکس bug.md/NB-18: نوشتن فایل آیکونِ بازسازی‌شده از بکاپ (بایت‌های خام PNG که
-     * در JSON به‌صورت base64 حمل شده بودند) در همان دایرکتوری خصوصی loan_icons —
-     * مثل saveCustomIconImage ولی ورودی Uri نیست تا چرخهٔ بکاپ/restore بدون
-     * ContentResolver و روی هر دستگاهی کار کند.
-     */
     fun saveCustomIconBytes(context: Context, bytes: ByteArray): String? {
         return try {
             val iconsDir = File(context.filesDir, "loan_icons")
             if (!iconsDir.exists()) {
                 iconsDir.mkdirs()
             }
-            // فیکس bug.md/NB-38: نام‌گذاری برخوردناپذیر — حلقهٔ ایمپورت بکاپ چند آیکون را
-            // پشت‌سرهم در همان میلی‌ثانیه می‌نویسد؛ timestamp تنها باعث overwrite می‌شد.
             val destFile = uniqueIconFile(iconsDir)
             FileOutputStream(destFile).use { out -> out.write(bytes) }
             destFile.absolutePath
@@ -192,13 +188,6 @@ object LoanIconHelper {
         }
     }
 
-    /**
-     * فیکس bug.md/NB-38 (اینوارینت #۱۳): نام فایل آیکون باید برخوردناپذیر باشد —
-     * timestamp میلی‌ثانیه به‌تنهایی کافی نیست؛ حلقهٔ ایمپورت بکاپ چند آیکون را در همان
-     * میلی‌ثانیه می‌نویسد → برخورد نام فایل → overwrite → قاطی‌شدن آیکون وام‌ها.
-     * پسوند یکتای nanoTime + حلقهٔ تضمینِ File.exists (حداکثر ۵ تلاش تا نام آزاد)
-     * و در نهایت UUID قطعی‌سازی می‌کند.
-     */
     private fun uniqueIconFile(iconsDir: File): File {
         repeat(5) {
             val candidate = File(iconsDir, "loan_icon_${System.currentTimeMillis()}_${System.nanoTime()}.png")
@@ -235,7 +224,7 @@ object LoanIconHelper {
 @Composable
 fun LoanIconDisplay(
     iconName: String,
-    iconShape: String, // "ROUNDED_SQUARE" or "CIRCLE"
+    iconShape: String,
     customIconPath: String?,
     tintColor: Color,
     size: Dp = 40.dp,
@@ -244,10 +233,6 @@ fun LoanIconDisplay(
 ) {
     val shape = if (iconShape == "CIRCLE") CircleShape else RoundedCornerShape(12.dp)
 
-    // فیکس bug.md/NB-30: دکود دیسکِ آیکون قبلاً داخل remember روی نخ اصلی انجام
-    // می‌شد و در اولین recomposition هر کارت، فایل از دیسک خوانده و دکود می‌شد —
-    // در فهرست‌های بلند یخ‌زدن می‌کرد. حالا در LaunchedEffect روی Dispatchers.IO
-    // لود می‌شود و تا آماده‌شدن، آیکون برداریِ پیش‌فرض نمایش می‌یابد.
     var customBitmap by remember(customIconPath) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(customIconPath) {
         val path = customIconPath
@@ -264,7 +249,7 @@ fun LoanIconDisplay(
         contentAlignment = Alignment.Center
     ) {
         val loadedBitmap = customBitmap
-        if (loadedBitmap != null) {
+        if (loadedBitmap != null && !loadedBitmap.isRecycled) {
             Image(
                 bitmap = loadedBitmap.asImageBitmap(),
                 contentDescription = null,

@@ -6,14 +6,11 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "debtor_shares",
-    indices = [Index("publicId"), Index("ownerPublicId")]
+    indices = [Index("publicId"), Index("ownerPublicId"), Index("loanId")]
 )
 data class DebtorShare(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
-    // فیکس bug.md/F6: شناسهٔ یکتای عمومی سهم (S-xxxxxx) + شناسهٔ مالکِ واقعی سهم
-    // (publicId کاربر مربوطه) — پیوندِ سهم↔کاربر دیگر فقط با نامِ قابل‌شکستنی نیست؛
-    // نام فقط نمایشی است. خالی = تخصیص‌نیافته/backfill می‌شود.
     val publicId: String = "",
     val ownerPublicId: String = "",
     val loanId: Long,

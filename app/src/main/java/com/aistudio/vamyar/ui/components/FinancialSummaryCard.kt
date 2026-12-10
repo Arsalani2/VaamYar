@@ -49,7 +49,7 @@ fun FinancialSummaryCard(
         label = "summaryProgress"
     )
 
-    val isAllMonthPaid = overview.arsalanUnpaidRemainingThisMonth == 0L && overview.activeLoansCount > 0
+    val isAllMonthPaid = overview.primaryUserUnpaidRemainingThisMonth == 0L && overview.activeLoansCount > 0
     val monthLabel = currentShamsiDate?.let { "${it.monthName} ماه" } ?: "ماه جاری"
 
     Card(
@@ -121,7 +121,7 @@ fun FinancialSummaryCard(
                 ) {
                     Text(
                         text = NumberFormatter.formatPrice( // فیکس bug.md/NB-46: عدد پولی + احترام به compactThousands
-                            overview.arsalanUnpaidRemainingThisMonth,
+                            overview.primaryUserUnpaidRemainingThisMonth,
                             withUnit = false,
                             usePersian = usePersianDigits,
                             compactThousands = compactThousands
@@ -194,13 +194,13 @@ fun FinancialSummaryCard(
                         )
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
-                                text = NumberFormatter.formatPrice(overview.arsalanPaidThisMonth, withUnit = false, usePersian = usePersianDigits, compactThousands = compactThousands), // فیکس bug.md/NB-46
+                                text = NumberFormatter.formatPrice(overview.primaryUserPaidThisMonth, withUnit = false, usePersian = usePersianDigits, compactThousands = compactThousands), // فیکس bug.md/NB-46
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = " از ${NumberFormatter.formatPrice(overview.arsalanMonthlyShare, withUnit = false, usePersian = usePersianDigits, compactThousands = compactThousands)}", // فیکس bug.md/NB-46
+                                text = " از ${NumberFormatter.formatPrice(overview.primaryUserMonthlyShare, withUnit = false, usePersian = usePersianDigits, compactThousands = compactThousands)}", // فیکس bug.md/NB-46
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
